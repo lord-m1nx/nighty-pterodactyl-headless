@@ -17,7 +17,12 @@ Nothing is hardcoded; no secrets live in this file.
 """
 import os, json, ssl, time, base64, select, socket, urllib.request, urllib.error, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import sys
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
+from enforce_config import find_appdata  # fail loudly instead of silently returning None
 try:
     from enforce_config import find_appdata  # same directory
 except Exception:
@@ -30,6 +35,7 @@ WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8090"))
 HOST = os.environ.get("BRIDGE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("BRIDGE_PORT", "8088"))
 START_TIME = time.time()
+PORT = int(os.environ.get("BRIDGE_PORT") or os.environ.get("SERVER_PORT") or "8088")
 
 STUB = "http://127.0.0.1:%d" % STUB_PORT
 WEBPANEL = "http://%s:%d" % (WEBUI_HOST, WEBUI_PORT)
@@ -282,35 +288,35 @@ def _bot_authorized(token, app):
 
 def _write_auth_license(key):
     """Write the Nighty license into auth.json directly (merging any other keys)."""
-    p = _auth_path()
+    p = _auth_path(create=True)
     if not p:
         return False
+    os.makedirs(os.path.dirname(p), exist_ok=True)
     d = {}
     if os.path.exists(p):
         try:
-            d = json.load(open(p, encoding="utf-8")) or {}
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f) or {}
         except Exception:
             d = {}
     d["license"] = key
     tmp = p + ".tmp"
-    json.dump(d, open(tmp, "w", encoding="utf-8"), indent=4, ensure_ascii=True)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=4, ensure_ascii=True)
     os.replace(tmp, p)
     return True
 
 
 def _write_login(username, account_token, app_id, bot_token, make_active=True):
-    """Merge one account into nighty.config.logins in Nighty's own on-disk shape,
-    so a single backend start boots fully configured. Preserves every other key
-    Nighty wrote (its defaults, and any other accounts). When make_active, this
-    login becomes the active one and the rest are deactivated."""
-    appdata = find_appdata()
+    appdata = find_appdata(create=True)
     if not appdata:
         return False
+    os.makedirs(appdata, exist_ok=True)
     cfg = os.path.join(appdata, "nighty.config")
     d = {}
     if os.path.exists(cfg):
         try:
-            with open(cfg, encoding="utf-8") as f:
+            with open(cfg, "r", encoding="utf-8") as f:
                 d = json.load(f) or {}
         except Exception:
             d = {}
@@ -318,7 +324,6 @@ def _write_login(username, account_token, app_id, bot_token, make_active=True):
     if not isinstance(logins, dict):
         logins = {}
     if make_active:
-        d["active_account"] = username
         for info in logins.values():
             if isinstance(info, dict):
                 info["active"] = False
@@ -639,8 +644,8 @@ def authorization_status():
     return out
 
 
-def _auth_path():
-    ad = find_appdata()
+def _auth_path(create=False):
+    ad = find_appdata(create=create)
     return os.path.join(ad, "auth.json") if ad else None
 
 
@@ -674,7 +679,24 @@ def _set_lock():
     except Exception:
         pass
 
-
+def _restart_backend():
+    """Bounce Nighty's backend; run.sh's loop relaunches it in ~3s."""
+    if os.system("pkill -f '[N]ighty_stub' 2>/dev/null") == 0:
+        return
+    # Pure-Python /proc fallback for minimal containers without procps/pkill
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            try:
+                cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+                if b"Nighty_stub" in cmd:
+                    os.kill(int(pid), 15)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    
 def license_set():
     """True if a Nighty license key is already saved in auth.json."""
     p = _auth_path()
