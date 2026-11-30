@@ -80,10 +80,15 @@ def env(k, d=None):
     return v if v is not None else d
 
 
-def find_appdata():
-    """Locate '.../Nighty Selfbot' inside the wine prefix."""
-    prefix = env("WINEPREFIX") or os.path.join(env("NIGHTY_HOME", "/opt/nighty"), "prefix")
-    user = env("WINEUSER") or ""
+def find_appdata(create=False):
+    """Locate '.../Nighty Selfbot' inside the wine prefix.
+    When create=True (used during first-run provisioning), creates the directory
+    inside the Wine prefix if Nighty hasn't created it yet.
+    """
+    default_home = os.path.join(os.path.expanduser("~"), ".local", "share", "nighty")
+    prefix = env("WINEPREFIX") or os.path.join(env("NIGHTY_HOME", default_home), "prefix")
+    user = env("WINEUSER") or os.environ.get("USER") or ""
+
     candidates = []
     if user:
         candidates.append(os.path.join(prefix, "drive_c", "users", user,
@@ -93,7 +98,27 @@ def find_appdata():
     for c in candidates:
         if os.path.isdir(c):
             return c
-    return None
+
+    if not create:
+        return None
+
+    # Determine target Wine username (prefer WINEUSER, else existing non-Public user, else container/USER)
+    if not user:
+        users_dir = os.path.join(prefix, "drive_c", "users")
+        if os.path.isdir(users_dir):
+            for entry in sorted(os.listdir(users_dir)):
+                if entry.lower() not in ("public", "default") and os.path.isdir(os.path.join(users_dir, entry)):
+                    user = entry
+                    break
+    if not user:
+        user = os.environ.get("USER") or "container"
+
+    target = os.path.join(prefix, "drive_c", "users", user, "AppData", "Roaming", "Nighty Selfbot")
+    try:
+        os.makedirs(target, exist_ok=True)
+        return target
+    except OSError:
+        return None
 
 
 def _load(path):
