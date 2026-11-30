@@ -31,22 +31,22 @@
     "variables": [
         {
             "name": "Web UI Username",
-            "description": "Username used to log into the Nighty Web Dashboard.",
-            "env_variable": "WEB_USERNAME",
+            "description": "Username for the Nighty Web UI dashboard.",
+            "env_variable": "WEBUI_USERNAME",
             "default_value": "admin",
             "user_viewable": true,
             "user_editable": true,
-            "rules": "required|string|max:32",
+            "rules": "required|string|max:64",
             "field_type": "text"
         },
         {
             "name": "Web UI Password",
-            "description": "Password used to log into the Nighty Web Dashboard.",
-            "env_variable": "WEB_PASSWORD",
-            "default_value": "nighty123",
+            "description": "Password for the Nighty Web UI dashboard (change this before starting!).",
+            "env_variable": "WEBUI_PASSWORD",
+            "default_value": "changeme123",
             "user_viewable": true,
             "user_editable": true,
-            "rules": "required|string|min:6|max:64",
+            "rules": "required|string|min:6|max:128",
             "field_type": "text"
         }
     ]
