@@ -1,131 +1,154 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# ==============================================================================
-# Nighty Headless Pterodactyl Startup Orchestrator
-# Compatible with Python 3.14 runtime & Wine 10/11 WoW64
-# ==============================================================================
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
 
-export HOME="/home/container"
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
-export WINEPREFIX="${WINEPREFIX:-/home/container/.local/share/nighty/prefix}"
-export WINEARCH="win64"
-export WINEDEBUG="-all"
-export DISPLAY="${DISPLAY:-:99}"
-
-SERVER_PORT="${SERVER_PORT:-8088}"
-WEB_USERNAME="${WEB_USERNAME:-admin}"
-WEB_PASSWORD="${WEB_PASSWORD:-nighty123}"
-
-cd /home/container
-
-echo "=================================================================="
-echo "    Nighty Headless (Pterodactyl Edition) - Python 3.14 Ready    "
-echo "=================================================================="
-
-# 1. Resolve Wine binary and create wine64 symlink
-REAL_WINE="$(command -v wine || command -v wine64 || echo "/usr/bin/wine")"
-mkdir -p "$HOME/.local/bin"
-ln -sf "$REAL_WINE" "$HOME/.local/bin/wine"
-ln -sf "$REAL_WINE" "$HOME/.local/bin/wine64"
+export HOME="${HOME:-/home/container}"
+export NIGHTY_HOME="${NIGHTY_HOME:-$HOME/.local/share/nighty}"
+export WINEPREFIX="${WINEPREFIX:-$NIGHTY_HOME/prefix}"
+export WINEUSER="${WINEUSER:-$(whoami)}"
+export NIGHTY_DIAG_DIR="${NIGHTY_DIAG_DIR:-$ROOT/diagnostics}"
+export NIGHTY_EXE="${NIGHTY_EXE:-$ROOT/Nighty.exe}"
+export NIGHTY_STUB="${NIGHTY_STUB:-$ROOT/Nighty_stub.exe}"
+export BRIDGE_HOST="0.0.0.0"
+export BRIDGE_PORT="${SERVER_PORT:-${BRIDGE_PORT:-8088}}"
+export WEBUI_HOST="127.0.0.1"
+export WEBUI_PORT="${WEBUI_PORT:-8090}"
+export STUB_PORT="${STUB_PORT:-8765}"
+export NIGHTY_STUB_PORT="$STUB_PORT"
+export QT_QPA_PLATFORM="offscreen"
+export QT_OPENGL="software"
+export WINEDEBUG="${WINEDEBUG:--all}"
 export PATH="$HOME/.local/bin:$PATH"
 
-export WINE_BIN="$REAL_WINE"
-export WINE_CMD="$REAL_WINE"
-export WINE="$REAL_WINE"
+mkdir -p "$NIGHTY_HOME" "$WINEPREFIX" "$NIGHTY_DIAG_DIR"
 
-echo "[+] Using Wine binary: ${REAL_WINE}"
+echo "=========================================================="
+echo "  Nighty Headless — Pterodactyl 24/7 Edition"
+echo "  Bridge Port : ${BRIDGE_PORT}"
+echo "  Wine Prefix : ${WINEPREFIX}"
+echo "=========================================================="
 
-# 2. Verify binary presence
-if [ ! -f "Nighty.exe" ] && [ ! -f "Nighty_stub.exe" ]; then
-    echo "[-] ERROR: Nighty.exe not found in /home/container!"
-    echo "[!] Please upload your legal 'Nighty.exe' to the server root via SFTP and restart."
+# 1. Verify Nighty.exe is uploaded
+if [ ! -f "$NIGHTY_EXE" ]; then
+    echo "[ERROR] Nighty.exe not found in $ROOT"
+    echo "        Upload your licensed Nighty.exe to the server root and restart."
     exit 1
 fi
 
-# 3. Ensure Astral uv is available (for rootless Python 3.14 toolchains)
-if ! command -v uv &>/dev/null; then
-    echo "[+] Installing user-space uv..."
+# 2. Ensure uv is available (rootless install into ~/.local/bin)
+if ! command -v uv >/dev/null 2>&1; then
+    echo "[setup] Installing Astral uv..."
     curl -LsSf https://astral.sh/uv/install.sh | sh
-    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    export PATH="$HOME/.local/bin:$PATH"
 fi
 
-# Ensure Python 3.14 is installed via uv
-echo "[+] Ensuring Python 3.14 runtime is installed via uv..."
-uv python install 3.14 || true
-
-# 4. Initialize Wineprefix in Windows 10 mode (Python 3.14 requirement)
-if [ ! -d "$WINEPREFIX" ]; then
-    echo "[+] Initializing 64-bit Wine prefix for Windows 10..."
-    wineboot -i
-    wine reg add 'HKCU\Software\Wine' /v Version /t REG_SZ /d 'win10' /f >/dev/null 2>&1 || true
+# 3. Check Wine version (Nighty Python 3.14 requires Wine >= 11.5 on x86_64)
+WINE_BIN="$(command -v wine64 || command -v wine || true)"
+if [ -z "$WINE_BIN" ]; then
+    echo "[ERROR] Wine not found in container image."
+    exit 1
 fi
 
-# 5. Check if repacking into headless stub is required
-REPACK_NEEDED=0
-if [ ! -f "Nighty_stub.exe" ]; then
-    REPACK_NEEDED=1
-elif [ -f "Nighty.exe" ] && [ "Nighty.exe" -nt "Nighty_stub.exe" ]; then
-    echo "[!] Detected a newer Nighty.exe. Re-patching stub..."
-    REPACK_NEEDED=1
-fi
+WINE_VER="$("$WINE_BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1 || echo "0.0")"
+echo "[setup] Detected system Wine: $WINE_VER ($WINE_BIN)"
 
-if [ "$REPACK_NEEDED" = "1" ]; then
-    echo "[+] Generating Nighty_stub.exe using Python 3.14 repacker..."
-    if [ -f "scripts/repack.py" ]; then
-        uv run --python 3.14 python3 scripts/repack.py
-    elif [ -f "scripts/install.sh" ]; then
-        bash scripts/install.sh --no-wine-install || bash scripts/install.sh || true
-    fi
-
-    if [ ! -f "Nighty_stub.exe" ] && [ -f "Nighty.exe" ]; then
-        echo "[!] Stub generation bypassed; fallback to direct binary."
-        cp Nighty.exe Nighty_stub.exe
+# If system Wine is older than 11.5 and upstream's static Wine helper is present or already installed, prefer it
+if [ -x "$NIGHTY_HOME/wine/bin/wine" ]; then
+    WINE_BIN="$NIGHTY_HOME/wine/bin/wine"
+    echo "[setup] Using local static Wine: $WINE_BIN"
+elif [ -x "$NIGHTY_HOME/wine/bin/wine64" ]; then
+    WINE_BIN="$NIGHTY_HOME/wine/bin/wine64"
+    echo "[setup] Using local static Wine: $WINE_BIN"
+else
+    MAJOR="${WINE_VER%%.*}"
+    MINOR="${WINE_VER#*.}"
+    if [ "${MAJOR:-0}" -lt 11 ] || { [ "${MAJOR:-0}" -eq 11 ] && [ "${MINOR:-0}" -lt 5 ]; }; then
+        echo "[WARN] System Wine ($WINE_VER) is older than 11.5; Nighty (Python 3.14) may need Wine 11.5+."
+        echo "       If Nighty fails to start, download a Wine 11.5+ WoW64 tarball into $NIGHTY_HOME/wine"
+        echo "       or switch the Pterodactyl egg image to a Wine 11.5+ yolks image."
     fi
 fi
+export WINE_BIN
 
-# 6. Inject Pterodactyl's dynamic SERVER_PORT & Wine settings into .env
-if [ ! -f .env ]; then
-    if [ -f .env.example ]; then
-        cp .env.example .env
+# 4. Sync .env dynamically from Pterodactyl environment variables
+if [ ! -f "$ROOT/.env" ] && [ -f "$ROOT/.env.example" ]; then
+    cp "$ROOT/.env.example" "$ROOT/.env"
+fi
+touch "$ROOT/.env"
+
+upsert_env() {
+    local key="$1" val="$2"
+    if grep -qE "^${key}=" "$ROOT/.env"; then
+        sed -i "s|^${key}=.*|${key}=${val}|" "$ROOT/.env"
     else
-        touch .env
+        printf '%s=%s\n' "$key" "$val" >> "$ROOT/.env"
     fi
+}
+
+upsert_env "NIGHTY_HOME" "$NIGHTY_HOME"
+upsert_env "WINEPREFIX" "$WINEPREFIX"
+upsert_env "WINEUSER" "$WINEUSER"
+upsert_env "WINE_BIN" "$WINE_BIN"
+upsert_env "NIGHTY_EXE" "$NIGHTY_EXE"
+upsert_env "NIGHTY_STUB" "$NIGHTY_STUB"
+upsert_env "NIGHTY_DIAG_DIR" "$NIGHTY_DIAG_DIR"
+upsert_env "BRIDGE_HOST" "$BRIDGE_HOST"
+upsert_env "BRIDGE_PORT" "$BRIDGE_PORT"
+upsert_env "WEBUI_HOST" "$WEBUI_HOST"
+upsert_env "WEBUI_PORT" "$WEBUI_PORT"
+upsert_env "STUB_PORT" "$STUB_PORT"
+if [ -n "${WEBUI_USERNAME:-}" ]; then upsert_env "WEBUI_USERNAME" "$WEBUI_USERNAME"; fi
+if [ -n "${WEBUI_PASSWORD:-}" ]; then upsert_env "WEBUI_PASSWORD" "$WEBUI_PASSWORD"; fi
+
+# 5. Ensure Wine prefix is initialized as Windows 10 and AppData dir exists
+if [ ! -f "$WINEPREFIX/system.reg" ]; then
+    echo "[setup] Initializing Windows 10 Wine prefix..."
+    WINEARCH=win64 "$WINE_BIN" wineboot -u >/dev/null 2>&1 || true
+    "$WINE_BIN" reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f >/dev/null 2>&1 || true
+fi
+mkdir -p "$WINEPREFIX/drive_c/users/$WINEUSER/AppData/Roaming/Nighty Selfbot"
+
+# 6. Auto-detect embedded Python version in Nighty.exe and repack if needed
+PY_VER="$(python3 - "$NIGHTY_EXE" <<'PY'
+import re, struct, sys
+data = open(sys.argv[1], "rb").read()
+ci = data.rfind(b"MEI\014\013\012\013\016")
+if ci < 0:
+    print("3.14")
+    raise SystemExit(0)
+_, _, _, _, pyvers = struct.unpack("!8sIIII", data[ci:ci+24])
+pylib = data[ci+24:ci+88].split(b"\x00", 1)[0].decode("ascii", "ignore")
+m = re.search(r"python(\d)(\d+)", pylib, re.I)
+if m:
+    print(f"{m.group(1)}.{m.group(2)}")
+elif pyvers >= 100:
+    print(f"{pyvers // 100}.{pyvers % 100}")
+elif pyvers >= 30:
+    print(f"{pyvers // 10}.{pyvers % 10}")
+else:
+    print("3.14")
+PY
+)"
+
+STAMP_FILE="$NIGHTY_HOME/.repack.sha256"
+CUR_STAMP="$(sha256sum "$NIGHTY_EXE" "$ROOT/scripts/repack.py" | sha256sum | awk '{print $1}')"
+OLD_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+
+if [ ! -f "$NIGHTY_STUB" ] || [ "$CUR_STAMP" != "$OLD_STAMP" ]; then
+    echo "[setup] Repacking Nighty.exe with Python ${PY_VER} via uv..."
+    uv python install "$PY_VER"
+    uv run --no-project --python "$PY_VER" "$ROOT/scripts/repack.py" "$NIGHTY_EXE" "$NIGHTY_STUB"
+    echo "$CUR_STAMP" > "$STAMP_FILE"
+else
+    echo "[setup] Nighty_stub.exe is up to date (Python ${PY_VER})."
 fi
 
-# Update Wine paths in .env so preflight.py resolves cleanly
-sed -i '/^WINE_BIN=/d' .env
-sed -i '/^WINE_CMD=/d' .env
-sed -i '/^WINE=/d' .env
-sed -i '/^PORT=/d' .env
-sed -i '/^BRIDGE_PORT=/d' .env
-sed -i '/^TARGET_PORT=/d' .env
-sed -i '/^HOST=/d' .env
+# 7. Launch upstream's orchestrator in foreground (--run)
+echo "=========================================================="
+echo "  Running 24/7 Headless on port ${BRIDGE_PORT}"
+echo "  Open: http://<NODE_IP>:${BRIDGE_PORT}/"
+echo "=========================================================="
 
-echo "WINE_BIN=${REAL_WINE}" >> .env
-echo "WINE_CMD=${REAL_WINE}" >> .env
-echo "WINE=${REAL_WINE}" >> .env
-echo "HOST=0.0.0.0" >> .env
-echo "PORT=${SERVER_PORT}" >> .env
-echo "BRIDGE_PORT=${SERVER_PORT}" >> .env
-echo "TARGET_PORT=8090" >> .env
-
-if [ -n "$WEB_USERNAME" ]; then
-    sed -i '/^NIGHTY_USER=/d' .env
-    sed -i '/^WEB_USERNAME=/d' .env
-    echo "NIGHTY_USER=${WEB_USERNAME}" >> .env
-    echo "WEB_USERNAME=${WEB_USERNAME}" >> .env
-fi
-
-if [ -n "$WEB_PASSWORD" ]; then
-    sed -i '/^NIGHTY_PASS=/d' .env
-    sed -i '/^WEB_PASSWORD=/d' .env
-    echo "NIGHTY_PASS=${WEB_PASSWORD}" >> .env
-    echo "WEB_PASSWORD=${WEB_PASSWORD}" >> .env
-fi
-
-echo "[✓] Environment configured: Bridge Proxy listening on 0.0.0.0:${SERVER_PORT}"
-
-# 7. Start the stack
-echo "[✓] Launching Nighty Headless Stack..."
-exec bash scripts/run.sh once
+exec bash "$ROOT/scripts/run.sh" --run
