@@ -78,29 +78,60 @@ if [ ! -f "$ROOT/.env" ] && [ -f "$ROOT/.env.example" ]; then
 fi
 touch "$ROOT/.env"
 
-upsert_env() {
-    local key="$1" val="$2"
-    if grep -qE "^${key}=" "$ROOT/.env"; then
-        sed -i "s|^${key}=.*|${key}=${val}|" "$ROOT/.env"
-    else
-        printf '%s=%s\n' "$key" "$val" >> "$ROOT/.env"
-    fi
-}
+python3 - "$ROOT/.env" <<'PY'
+import os, re, sys
 
-upsert_env "NIGHTY_HOME" "$NIGHTY_HOME"
-upsert_env "WINEPREFIX" "$WINEPREFIX"
-upsert_env "WINEUSER" "$WINEUSER"
-upsert_env "WINE_BIN" "$WINE_BIN"
-upsert_env "NIGHTY_EXE" "$NIGHTY_EXE"
-upsert_env "NIGHTY_STUB" "$NIGHTY_STUB"
-upsert_env "NIGHTY_DIAG_DIR" "$NIGHTY_DIAG_DIR"
-upsert_env "BRIDGE_HOST" "$BRIDGE_HOST"
-upsert_env "BRIDGE_PORT" "$BRIDGE_PORT"
-upsert_env "WEBUI_HOST" "$WEBUI_HOST"
-upsert_env "WEBUI_PORT" "$WEBUI_PORT"
-upsert_env "STUB_PORT" "$STUB_PORT"
-if [ -n "${WEBUI_USERNAME:-}" ]; then upsert_env "WEBUI_USERNAME" "$WEBUI_USERNAME"; fi
-if [ -n "${WEBUI_PASSWORD:-}" ]; then upsert_env "WEBUI_PASSWORD" "$WEBUI_PASSWORD"; fi
+env_path = sys.argv[1]
+updates = {
+    "NIGHTY_HOME": os.environ.get("NIGHTY_HOME"),
+    "WINEPREFIX": os.environ.get("WINEPREFIX"),
+    "WINEUSER": os.environ.get("WINEUSER"),
+    "WINE_BIN": os.environ.get("WINE_BIN"),
+    "NIGHTY_EXE": os.environ.get("NIGHTY_EXE"),
+    "NIGHTY_STUB": os.environ.get("NIGHTY_STUB"),
+    "NIGHTY_DIAG_DIR": os.environ.get("NIGHTY_DIAG_DIR"),
+    "BRIDGE_HOST": os.environ.get("BRIDGE_HOST"),
+    "BRIDGE_PORT": os.environ.get("BRIDGE_PORT"),
+    "WEBUI_HOST": os.environ.get("WEBUI_HOST"),
+    "WEBUI_PORT": os.environ.get("WEBUI_PORT"),
+    "STUB_PORT": os.environ.get("STUB_PORT"),
+    "WEBUI_USERNAME": os.environ.get("WEBUI_USERNAME"),
+    "WEBUI_PASSWORD": os.environ.get("WEBUI_PASSWORD"),
+}
+updates = {k: v for k, v in updates.items() if v}
+
+def fmt(val):
+    if "'" not in val:
+        return f"'{val}'"
+    return '"' + val.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+with open(env_path, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+
+seen = set()
+out = []
+for line in lines:
+    matched = None
+    for k in updates:
+        if re.match(rf"^#?\s*{re.escape(k)}\s*=", line):
+            matched = k
+            break
+    if matched:
+        if matched not in seen:
+            out.append(f"{matched}={fmt(updates[matched])}")
+            seen.add(matched)
+    else:
+        out.append(line)
+
+for k, v in updates.items():
+    if k not in seen:
+        out.append(f"{k}={fmt(v)}")
+
+tmp = env_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write("\n".join(out) + "\n")
+os.replace(tmp, env_path)
+PY
 
 # 5. Ensure Wine prefix is initialized as Windows 10 and AppData dir exists
 if [ ! -f "$WINEPREFIX/system.reg" ]; then
