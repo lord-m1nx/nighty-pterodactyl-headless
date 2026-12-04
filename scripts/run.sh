@@ -119,6 +119,14 @@ _INSTANCE_LOCK_DIR="${NIGHTY_INSTANCE_LOCK}.d"
 _INSTANCE_META="${NIGHTY_INSTANCE_LOCK}.meta"
 
 panel_url() {
+  local resolved=""
+  if command -v python3 >/dev/null 2>&1 && [ -f "$HERE/scripts/backend_detector.py" ]; then
+    resolved="$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import backend_detector as bd; print(bd.resolve_web_access()['url'])" "$HERE/scripts" 2>/dev/null || true)"
+  fi
+  if [ -n "$resolved" ]; then
+    printf '%s' "$resolved"
+    return 0
+  fi
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   [ -n "$ip" ] || ip="<this-host-ip>"
@@ -509,6 +517,7 @@ run_stack() {
     sleep 1
     kill_process_with_arg "$HERE/scripts/bridge.py"
     kill_process_with_arg "$HERE/scripts/webui_guard.py"
+    kill_process_with_arg "$HERE/scripts/backend_detector.py"
     nighty_stop_wineserver
     cleanup_pyinstaller_temp
     terminate_pid "${XVFB_PID:-}"
@@ -564,12 +573,12 @@ run_stack() {
       sleep 3
     done ) &
   BRIDGE_LOOP_PID=$!
-  log "Web UI bridge up — open  http://<this-host-ip>:$BRIDGE_PORT/"
+  log "Web UI bridge up — open  $(panel_url)"
 
-  # Backend — relaunch forever (covers a UI-triggered restart/close). A
-  # watchdog kills and retries if the stub control server never answers
-  # within BOOT_TIMEOUT — some Wine builds stall during first-prefix init
-  # with no error, well before Nighty's own code would ever hang or crash.
+  # Backend — relaunch forever (covers a UI-triggered restart/close).
+  # backend_detector.py monitors Wine/PyInstaller/Discord/WebUI state in real
+  # time, enforces BOOT_TIMEOUT and WEBUI_BOOT_TIMEOUT, and renders the live
+  # Cyan-to-Ocean-Blue dashboard once Nighty finishes launching.
   ( fast_failures=0
     while true; do
       if [ ! -s "$NIGHTY_STUB" ]; then
@@ -591,57 +600,20 @@ run_stack() {
       "${NIGHTY_WINE_COMMAND[@]}" "$NIGHTY_STUB" >>"$NIGHTY_DIAG_DIR/backend.log" 2>&1 &
       BACKEND_PID=$!
 
-      (
-        waited=0
-        stub_ready=0
-        while [ "$waited" -lt "$BOOT_TIMEOUT" ]; do
-          kill -0 "$BACKEND_PID" 2>/dev/null || exit 0
-          # Bash builtin TCP probe (no curl/wget dependency): the stub is up
-          # once something accepts a connection on STUB_PORT.
-          if (exec 3<>"/dev/tcp/127.0.0.1/${STUB_PORT}") 2>/dev/null; then
-            exec 3<&- 3>&-
-            stub_ready=1
-            break
-          fi
-          sleep 5
-          waited=$((waited + 5))
-        done
-        if [ "$stub_ready" -ne 1 ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
-          log "backend boot timed out after ${BOOT_TIMEOUT}s (stub never answered on :${STUB_PORT}). Dumping backend log tail..."
-          echo "[run] === BACKEND LOG TAIL (LAST 25 LINES) ===" >&2
-          tail -n 25 "$NIGHTY_DIAG_DIR/backend.log" 2>/dev/null >&2 || true
-          echo "[run] ==========================================" >&2
-          python3 "$HERE/scripts/preflight.py" report --diag-dir "$NIGHTY_DIAG_DIR" --quiet >/dev/null 2>&1 || true
-          log "killing unresponsive backend and retrying."
-          kill -9 "$BACKEND_PID" 2>/dev/null || true
-          exit 0
-        fi
-
-        web_waited=0
-        while [ "$web_waited" -lt "$WEBUI_BOOT_TIMEOUT" ]; do
-          kill -0 "$BACKEND_PID" 2>/dev/null || exit 0
-          if (exec 4<>"/dev/tcp/127.0.0.1/${WEBUI_PORT}") 2>/dev/null; then
-            exec 4<&- 4>&-
-            exit 0
-          fi
-          sleep 5
-          web_waited=$((web_waited + 5))
-        done
-        if kill -0 "$BACKEND_PID" 2>/dev/null; then
-          log "backend panel timed out after ${WEBUI_BOOT_TIMEOUT}s (stub is up but Web UI never answered on :${WEBUI_PORT}). Running network diagnostics..."
-          python3 "$HERE/scripts/preflight.py" diag >>"$NIGHTY_DIAG_DIR/backend.log" 2>&1 || true
-          python3 "$HERE/scripts/preflight.py" report --diag-dir "$NIGHTY_DIAG_DIR" --quiet >/dev/null 2>&1 || true
-          echo "[run] === BACKEND LOG TAIL (LAST 25 LINES) ===" >&2
-          tail -n 25 "$NIGHTY_DIAG_DIR/backend.log" 2>/dev/null >&2 || true
-          echo "[run] ==========================================" >&2
-          log "killing unresponsive backend and retrying."
-          kill -9 "$BACKEND_PID" 2>/dev/null || true
-        fi
-      ) &
+      python3 "$HERE/scripts/backend_detector.py" \
+        --pid "$BACKEND_PID" \
+        --stub-port "$STUB_PORT" \
+        --webui-port "$WEBUI_PORT" \
+        --boot-timeout "$BOOT_TIMEOUT" \
+        --webui-timeout "$WEBUI_BOOT_TIMEOUT" \
+        --diag-dir "$NIGHTY_DIAG_DIR" \
+        --wineprefix "$WINEPREFIX" \
+        --wine-bin "$WINE_BIN" &
       WATCHDOG_PID=$!
 
       wait "$BACKEND_PID" 2>/dev/null || true
       kill "$WATCHDOG_PID" 2>/dev/null || true
+      wait "$WATCHDOG_PID" 2>/dev/null || true
       backend_ended=$(date +%s)
       backend_ran=$((backend_ended - backend_started))
       if [ "$backend_ran" -lt "$BACKEND_FAST_FAIL_SECONDS" ]; then

@@ -280,9 +280,10 @@ else
 fi
 
 # 7. Launch upstream's orchestrator in foreground (--run)
+RESOLVED_URL="$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import backend_detector as bd; print(bd.resolve_web_access()['url'])" "$ROOT/scripts" 2>/dev/null || printf 'http://<NODE_IP>:%s/' "$BRIDGE_PORT")"
 echo "=========================================================="
 echo "  Running 24/7 Headless on port ${BRIDGE_PORT}"
-echo "  Open: http://<NODE_IP>:${BRIDGE_PORT}/"
+echo "  Open: ${RESOLVED_URL}"
 echo "=========================================================="
 
 exec bash "$ROOT/scripts/run.sh" --run
