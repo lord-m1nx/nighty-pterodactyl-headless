@@ -23,19 +23,13 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from enforce_config import find_appdata  # fail loudly instead of silently returning None
-try:
-    from enforce_config import find_appdata  # same directory
-except Exception:
-    def find_appdata():
-        return None
 
 STUB_PORT = int(os.environ.get("STUB_PORT", "8765"))
 WEBUI_HOST = os.environ.get("WEBUI_HOST", "127.0.0.1")
 WEBUI_PORT = int(os.environ.get("WEBUI_PORT", "8090"))
 HOST = os.environ.get("BRIDGE_HOST", "0.0.0.0")
-PORT = int(os.environ.get("BRIDGE_PORT", "8088"))
-START_TIME = time.time()
 PORT = int(os.environ.get("BRIDGE_PORT") or os.environ.get("SERVER_PORT") or "8088")
+START_TIME = time.time()
 
 STUB = "http://127.0.0.1:%d" % STUB_PORT
 WEBPANEL = "http://%s:%d" % (WEBUI_HOST, WEBUI_PORT)
@@ -324,6 +318,7 @@ def _write_login(username, account_token, app_id, bot_token, make_active=True):
     if not isinstance(logins, dict):
         logins = {}
     if make_active:
+        d["active_account"] = username
         for info in logins.values():
             if isinstance(info, dict):
                 info["active"] = False

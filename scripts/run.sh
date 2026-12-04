@@ -67,7 +67,11 @@ export NIGHTY_STUB_LOG="${NIGHTY_STUB_LOG:-Z:$NIGHTY_DIAG_DIR/stub_webview.log}"
 # headless box: .NET (mscoree), Internet Explorer (mshtml — its first-run calls
 # the unimplemented advpack.RegInstall and aborts the process), and desktop
 # integration (winemenubuilder). Override via WINEDLLOVERRIDES in .env if needed.
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree=d;mshtml=d;winemenubuilder.exe=d}"
+if [ -z "${WINEDLLOVERRIDES:-}" ] || [ "${WINEDLLOVERRIDES:-}" = "mscoree,mshtml=" ]; then
+  export WINEDLLOVERRIDES="mscoree=d;mshtml=d;winemenubuilder.exe=d"
+else
+  export WINEDLLOVERRIDES
+fi
 # Force UTF-8 for the backend's console/log streams only. Nighty's logger prints
 # emoji ( /  / ) in some connect/status messages; under Wine the default
 # stdout codec is cp1252, so those lines raise UnicodeEncodeError
@@ -496,18 +500,19 @@ run_stack() {
   mkdir -p "$DIAG_DIR" 2>/dev/null || true
 
   cleanup() {
+    [ "$_CLEANED" = 1 ] && return 0
+    _CLEANED=1
     log "Shutdown signal received. Stopping stack cleanly..."
-    [ -n "${GUARD_PID:-}" ] && kill -15 "$GUARD_PID" 2>/dev/null || true
-    [ -n "${BRIDGE_LOOP_PID:-}" ] && kill -15 "$BRIDGE_LOOP_PID" 2>/dev/null || true
-    pkill -15 -f "bridge.py" 2>/dev/null || true
-    pkill -15 -f "webui_guard.py" 2>/dev/null || true
-    if [ -n "${WINE_BIN:-}" ] && [ -x "$WINE_BIN" ]; then
-      "$WINE_BIN" wineserver -k 2>/dev/null || true
-    elif command -v wineserver >/dev/null 2>&1; then
-      wineserver -k 2>/dev/null || true
-    fi
-    [ -n "${XVFB_PID:-}" ] && kill -15 "$XVFB_PID" 2>/dev/null || true
-    rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}" "/tmp/.X${DISPLAY_NUM}-lock" 2>/dev/null || true
+    terminate_pid "${BACKEND_LOOP_PID:-}"
+    terminate_pid "${BRIDGE_LOOP_PID:-}"
+    terminate_pid "${GUARD_PID:-}"
+    sleep 1
+    kill_process_with_arg "$HERE/scripts/bridge.py"
+    kill_process_with_arg "$HERE/scripts/webui_guard.py"
+    nighty_stop_wineserver
+    cleanup_pyinstaller_temp
+    terminate_pid "${XVFB_PID:-}"
+    rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}" "/tmp/.X11-unix/X${DISPLAY_NUM}-lock" "/tmp/.X${DISPLAY_NUM}-lock" 2>/dev/null || true
     release_instance_guard
     log "Shutdown complete."
     exit 0

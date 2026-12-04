@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-<<<<<<< HEAD
-# nighty-linux-headless — installer (Pterodactyl Container Patched)
-=======
-# nighty-linux-headless — installer
+# nighty-linux-headless — installer (container & host compatible)
 #
 #  Beginner-friendly: it CHECKS what is already present and installs ONLY what
 #  is missing, then repacks your Nighty.exe into a headless stub.
@@ -17,7 +14,6 @@
 #  You only need to bring your own licensed Nighty.exe (it is never shipped).
 #
 #  Re-running is safe: anything already installed is detected and skipped.
->>>>>>> upstream/main
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -98,10 +94,6 @@ if [ "$(id -u)" -ne 0 ]; then
   if need sudo; then SUDO="sudo"; else warn "Running inside container as non-root. Using pre-installed packages."; fi
 fi
 
-<<<<<<< HEAD
-set_kv() {
-  if grep -qE "^$2=" "$1" 2>/dev/null; then
-=======
 # ── package manager ──────────────────────────────────────────────────────────
 PM=""; PM_INSTALL=""; PM_UPDATE=""
 if   need apt-get; then PM=apt;    PM_UPDATE="$SUDO apt-get update";                    PM_INSTALL="$SUDO apt-get install -y"
@@ -167,7 +159,6 @@ dl() {
 # set KEY=VALUE in a file (replace if present, append otherwise)
 set_kv() { # <file> <key> <value>
   if grep -qE "^$2=" "$1"; then
->>>>>>> upstream/main
     local esc; esc="$(printf '%s' "$3" | sed -e 's/[\/&|]/\\&/g')"
     sed -i "s|^$2=.*|$2=$esc|" "$1"
   else
@@ -182,28 +173,20 @@ if [ ! -f .env ]; then
 else
   ok ".env exists"
 fi
-<<<<<<< HEAD
-set -a; [ -f ./.env ] && . ./.env; set +a
-=======
 . "$HERE/scripts/env_file.sh"
 nighty_load_env_file ./.env
->>>>>>> upstream/main
 
 info "Checking base tools…"
 need tar && ok "tar present" || warn "tar check skipped"
 need python3 && ok "Python 3 present" || warn "Python 3 missing"
 need Xvfb && ok "Xvfb present" || warn "Xvfb missing"
 
-<<<<<<< HEAD
-# Setup uv for Python 3.8
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-=======
 # ── 2) Python 3 + Xvfb ───────────────────────────────────────────────────────
 ensure python3 python3 "Python 3"
 ensure Xvfb    xvfb    "Xvfb (virtual display)"
 
 # ── 3) uv (used to fetch the matching Python for the repack) ─────────────────
->>>>>>> upstream/main
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 if need uv; then
   ok "uv present"
 else
@@ -218,12 +201,6 @@ WINE_BIN_RESOLVED=""
 NIGHTY_HOME="${NIGHTY_HOME:-$HOME/.local/share/nighty}"
 mkdir -p "$NIGHTY_HOME" 2>/dev/null || true
 
-<<<<<<< HEAD
-bin="$(command -v wine64 || command -v wine || true)"
-if [ -n "$bin" ]; then
-  ok "Wine present: $bin"
-  WINE_BIN_RESOLVED="$bin"
-=======
 # Make sure NIGHTY_HOME exists AND is writable by us. A stale .env can point it
 # at a root-only path (e.g. /opt/nighty); plain mkdir would fail silently and
 # later downloads/writes would break confusingly. Try as the user, then via
@@ -366,9 +343,9 @@ ensure_wine_static_x86() {
 
 if [ "$IS_X86" = 1 ]; then
   ensure_wine_x86
->>>>>>> upstream/main
 else
-  die "Wine not found. Make sure your Egg uses ghcr.io/parkervcp/yolks:wine_latest."
+  ensure_box64
+  ensure_wine_static_x86
 fi
 
 set_kv .env NIGHTY_HOME "$NIGHTY_HOME"
@@ -384,18 +361,6 @@ if [ ! -f "$SRC" ]; then
   die "Nighty.exe missing from root folder. Upload your licensed Nighty.exe."
 fi
 
-<<<<<<< HEAD
-info "Ensuring Python 3.8 for stub repacking…"
-uv python install 3.8 >/dev/null 2>&1 || true
-PY38="$(uv python find 3.8 2>/dev/null || command -v python3)"
-ok "Python for repack: $PY38"
-
-info "Repacking $(basename "$SRC") → $(basename "$OUT")…"
-NIGHTY_EXE="$SRC" NIGHTY_STUB="$OUT" "$PY38" scripts/repack.py "$SRC" "$OUT" || die "Repack failed."
-ok "Repack completed: $OUT"
-
-printf '\n%sContainer setup complete.%s\n\n' "$G" "$N"
-=======
 # The stub bytecode must match the executable, independently of host architecture.
 REPACK_VERSION="$(python3 scripts/repack.py --python-version "$SRC")" || die "Could not detect Nighty's Python version."
 info "Ensuring Python $REPACK_VERSION (via uv) for the repack…"
@@ -478,4 +443,3 @@ printf '       %sbash scripts/run.sh%s\n' "$B" "$N"
 printf '     It asks whether to run once or set up autostart (systemd). Or skip\n'
 printf '     the menu:  bash scripts/run.sh once   |   bash scripts/run.sh autostart\n'
 printf '  3) Open  http://<this-host-ip>:%s/  and follow the on-screen onboarding.\n\n' "${BRIDGE_PORT:-8088}"
->>>>>>> upstream/main

@@ -10,7 +10,8 @@
     "description": "Unofficial 24/7 headless hosting solution for Nighty on Pterodactyl using Wine 11.",
     "features": null,
     "docker_images": {
-        "ghcr.io/parkervcp/yolks:wine_latest": "ghcr.io/parkervcp/yolks:wine_latest"
+        "Wine Staging (Recommended)": "ghcr.io/parkervcp/yolks:wine_staging",
+        "Wine Latest": "ghcr.io/parkervcp/yolks:wine_latest"
     },
     "file_denylist": [],
     "startup": "bash scripts/start.sh",

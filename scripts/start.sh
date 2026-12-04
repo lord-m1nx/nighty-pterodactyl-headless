@@ -20,6 +20,9 @@ export NIGHTY_STUB_PORT="$STUB_PORT"
 export QT_QPA_PLATFORM="offscreen"
 export QT_OPENGL="software"
 export WINEDEBUG="${WINEDEBUG:--all}"
+if [ -z "${WINEDLLOVERRIDES:-}" ] || [ "${WINEDLLOVERRIDES:-}" = "mscoree,mshtml=" ]; then
+    export WINEDLLOVERRIDES="mscoree=d;mshtml=d;winemenubuilder.exe=d"
+fi
 export PATH="$HOME/.local/bin:$PATH"
 
 mkdir -p "$NIGHTY_HOME" "$WINEPREFIX" "$NIGHTY_DIAG_DIR"
@@ -44,31 +47,127 @@ if ! command -v uv >/dev/null 2>&1; then
     export PATH="$HOME/.local/bin:$PATH"
 fi
 
-# 3. Check Wine version (Nighty Python 3.14 requires Wine >= 11.5 on x86_64)
+# 3. Check Wine version (Nighty Python 3.14 + Qt requires Wine >= 11.5 with ICU support on x86_64)
+_resolve_static_wine() {
+    local wdir="$1"
+    if [ -x "$wdir/bin/wine" ]; then
+        printf '%s' "$wdir/bin/wine"
+    elif [ -x "$wdir/bin/wine64" ]; then
+        printf '%s' "$wdir/bin/wine64"
+    fi
+}
+
+_has_icuuc_dll() {
+    local wine_bin="$1" real_bin wine_root
+    real_bin="$(readlink -f "$wine_bin" 2>/dev/null || printf '%s' "$wine_bin")"
+    wine_root="$(cd "$(dirname "$real_bin")/.." 2>/dev/null && pwd || true)"
+    [ -n "$wine_root" ] || return 1
+    [ -f "$wine_root/lib/wine/x86_64-windows/icuuc.dll" ] \
+        || [ -f "$wine_root/lib64/wine/x86_64-windows/icuuc.dll" ] \
+        || [ -f "$wine_root/lib/x86_64-linux-gnu/wine/x86_64-windows/icuuc.dll" ]
+}
+
+_install_static_wine() {
+    local wdir="$NIGHTY_HOME/wine" ver="${WINE_VERSION:-11.5}"
+    local url="https://github.com/Kron4ek/Wine-Builds/releases/download/${ver}/wine-${ver}-amd64-wow64.tar.xz"
+    local tgz="$NIGHTY_HOME/.wine-dl.tar.xz"
+    local staging
+    echo "[setup] Downloading static x86-64 Wine ${ver} (WoW64 + ICU support)..."
+    if ! curl -fSL --retry 3 --connect-timeout 20 -o "$tgz" "$url"; then
+        echo "[WARN] Failed to download static Wine ${ver}; falling back to system Wine."
+        rm -f "$tgz"
+        return 1
+    fi
+    staging="$(mktemp -d "$NIGHTY_HOME/.wine-install.XXXXXX")"
+    echo "[setup] Extracting static Wine ${ver}..."
+    if command -v xz >/dev/null 2>&1 && tar -xf "$tgz" -C "$staging" --strip-components=1 2>/dev/null; then
+        :
+    elif python3 - "$tgz" "$staging" <<'PY'
+import os, sys, tarfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+dest_real = os.path.realpath(dest)
+with tarfile.open(archive, "r:xz") as tf:
+    for member in tf.getmembers():
+        parts = member.name.split("/", 1)
+        if len(parts) < 2 or not parts[1]:
+            continue
+        member.name = parts[1]
+        if member.issym() or member.islnk():
+            target_path = os.path.realpath(os.path.join(dest_real, member.name))
+            if not (target_path == dest_real or target_path.startswith(dest_real + os.sep)):
+                raise RuntimeError(f"unsafe link path: {member.name}")
+        else:
+            out_path = os.path.realpath(os.path.join(dest_real, member.name))
+            if not (out_path == dest_real or out_path.startswith(dest_real + os.sep)):
+                raise RuntimeError(f"unsafe member path: {member.name}")
+        tf.extract(member, dest_real)
+PY
+    then
+        :
+    else
+        echo "[WARN] Failed to extract static Wine ${ver}; falling back to system Wine."
+        rm -rf "$staging" "$tgz"
+        return 1
+    fi
+    rm -f "$tgz"
+    if [ ! -f "$staging/lib/wine/x86_64-windows/icuuc.dll" ] && [ ! -f "$staging/lib64/wine/x86_64-windows/icuuc.dll" ]; then
+        echo "[WARN] Downloaded Wine ${ver} lacks icuuc.dll; falling back to system Wine."
+        rm -rf "$staging"
+        return 1
+    fi
+    if [ -e "$wdir" ]; then
+        mv "$wdir" "$wdir.backup.$(date +%s)" 2>/dev/null || rm -rf "$wdir"
+    fi
+    mv "$staging" "$wdir"
+    return 0
+}
+
 WINE_BIN="$(command -v wine64 || command -v wine || true)"
-if [ -z "$WINE_BIN" ]; then
-    echo "[ERROR] Wine not found in container image."
-    exit 1
-fi
+STATIC_WINE="$(_resolve_static_wine "$NIGHTY_HOME/wine" || true)"
 
-WINE_VER="$("$WINE_BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1 || echo "0.0")"
-echo "[setup] Detected system Wine: $WINE_VER ($WINE_BIN)"
-
-# If system Wine is older than 11.5 and upstream's static Wine helper is present or already installed, prefer it
-if [ -x "$NIGHTY_HOME/wine/bin/wine" ]; then
-    WINE_BIN="$NIGHTY_HOME/wine/bin/wine"
-    echo "[setup] Using local static Wine: $WINE_BIN"
-elif [ -x "$NIGHTY_HOME/wine/bin/wine64" ]; then
-    WINE_BIN="$NIGHTY_HOME/wine/bin/wine64"
+if [ -n "$STATIC_WINE" ] && _has_icuuc_dll "$STATIC_WINE"; then
+    WINE_BIN="$STATIC_WINE"
     echo "[setup] Using local static Wine: $WINE_BIN"
 else
-    MAJOR="${WINE_VER%%.*}"
-    MINOR="${WINE_VER#*.}"
-    if [ "${MAJOR:-0}" -lt 11 ] || { [ "${MAJOR:-0}" -eq 11 ] && [ "${MINOR:-0}" -lt 5 ]; }; then
-        echo "[WARN] System Wine ($WINE_VER) is older than 11.5; Nighty (Python 3.14) may need Wine 11.5+."
-        echo "       If Nighty fails to start, download a Wine 11.5+ WoW64 tarball into $NIGHTY_HOME/wine"
-        echo "       or switch the Pterodactyl egg image to a Wine 11.5+ yolks image."
+    if [ -z "$WINE_BIN" ]; then
+        echo "[setup] System Wine not found; attempting static Wine install..."
+        if _install_static_wine; then
+            WINE_BIN="$(_resolve_static_wine "$NIGHTY_HOME/wine" || true)"
+        fi
+    else
+        WINE_VER="$("$WINE_BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1 || echo "0.0")"
+        echo "[setup] Detected system Wine: $WINE_VER ($WINE_BIN)"
+        MAJOR="${WINE_VER%%.*}"
+        MINOR="${WINE_VER#*.}"
+        NEED_STATIC=0
+        if [ "${MAJOR:-0}" -lt 11 ] || { [ "${MAJOR:-0}" -eq 11 ] && [ "${MINOR:-0}" -lt 5 ]; }; then
+            NEED_STATIC=1
+            echo "[WARN] System Wine ($WINE_VER) is older than 11.5; Nighty (Python 3.14 + Qt) requires Wine >= 11.5."
+        elif ! _has_icuuc_dll "$WINE_BIN"; then
+            # Only force-replace if we can inspect the Wine lib dir and icuuc.dll is absent
+            REAL_WINE="$(readlink -f "$WINE_BIN" 2>/dev/null || printf '%s' "$WINE_BIN")"
+            WINE_ROOT_DIR="$(cd "$(dirname "$REAL_WINE")/.." 2>/dev/null && pwd || true)"
+            if [ -n "$WINE_ROOT_DIR" ] && { [ -d "$WINE_ROOT_DIR/lib/wine" ] || [ -d "$WINE_ROOT_DIR/lib64/wine" ]; }; then
+                NEED_STATIC=1
+                echo "[WARN] System Wine ($WINE_VER) lacks icuuc.dll; Nighty requires Wine >= 11.5 with ICU support."
+            fi
+        fi
+        if [ "$NEED_STATIC" -eq 1 ] && [ "$(uname -m)" = "x86_64" -o "$(uname -m)" = "amd64" ]; then
+            if _install_static_wine; then
+                NEW_STATIC="$(_resolve_static_wine "$NIGHTY_HOME/wine" || true)"
+                if [ -n "$NEW_STATIC" ]; then
+                    WINE_BIN="$NEW_STATIC"
+                    echo "[setup] Switched to static Wine: $WINE_BIN"
+                fi
+            fi
+        fi
     fi
+fi
+
+if [ -z "$WINE_BIN" ]; then
+    echo "[ERROR] Wine not found in container image and static Wine fallback failed."
+    exit 1
 fi
 export WINE_BIN
 
@@ -103,7 +202,9 @@ updates = {k: v for k, v in updates.items() if v}
 def fmt(val):
     if "'" not in val:
         return f"'{val}'"
-    return '"' + val.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    if '"' not in val:
+        return f'"{val}"'
+    return val
 
 with open(env_path, "r", encoding="utf-8") as f:
     lines = f.read().splitlines()
@@ -113,7 +214,7 @@ out = []
 for line in lines:
     matched = None
     for k in updates:
-        if re.match(rf"^#?\s*{re.escape(k)}\s*=", line):
+        if re.match(rf"^\s*{re.escape(k)}\s*=", line) or re.match(rf"^#\s*{re.escape(k)}\s*=\s*$", line):
             matched = k
             break
     if matched:
@@ -136,8 +237,10 @@ PY
 # 5. Ensure Wine prefix is initialized as Windows 10 and AppData dir exists
 if [ ! -f "$WINEPREFIX/system.reg" ]; then
     echo "[setup] Initializing Windows 10 Wine prefix..."
-    WINEARCH=win64 "$WINE_BIN" wineboot -u >/dev/null 2>&1 || true
-    "$WINE_BIN" reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f >/dev/null 2>&1 || true
+    env -u DISPLAY WINEARCH=win64 WINEDLLOVERRIDES="$WINEDLLOVERRIDES" "$WINE_BIN" wineboot -u >/dev/null 2>&1 || true
+    env -u DISPLAY WINEDLLOVERRIDES="$WINEDLLOVERRIDES" "$WINE_BIN" reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f >/dev/null 2>&1 || true
+    _WS_BIN="${WINE_BIN%64}server"
+    [ -x "$_WS_BIN" ] && "$_WS_BIN" -k >/dev/null 2>&1 || true
 fi
 mkdir -p "$WINEPREFIX/drive_c/users/$WINEUSER/AppData/Roaming/Nighty Selfbot"
 
